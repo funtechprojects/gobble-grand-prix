@@ -7,18 +7,32 @@ const SFX = (() => {
   try { muted = localStorage.getItem('gobble-muted') === '1'; } catch (e) { }
 
   function init() {
-    if (ctx) { if (ctx.state === 'suspended') ctx.resume().catch(() => { }); return; }
-    try {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
-      master = ctx.createGain();
-      master.gain.value = muted ? 0 : 0.55;
-      const comp = ctx.createDynamicsCompressor();
-      master.connect(comp); comp.connect(ctx.destination);
-      noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-      const d = noiseBuf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    } catch (e) { ctx = null; }
+    if (!ctx) {
+      // iPhone/iPad: Safari's default audio session is silenced by the ring/silent switch.
+      // "playback" lets the game be heard; the in-game mute button still works.
+      try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { }
+      try {
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        master = ctx.createGain();
+        master.gain.value = muted ? 0 : 0.55;
+        const comp = ctx.createDynamicsCompressor();
+        master.connect(comp); comp.connect(ctx.destination);
+        noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      } catch (e) { ctx = null; }
+    }
+    if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+    // Suspended (no gesture yet) or interrupted (phone call, app switch): try to start it again.
+    try { const p = ctx.resume(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+    // Older iOS only unlocks audio once a sound is started inside a tap, so play one silent sample.
+    try { const s = ctx.createBufferSource(); s.buffer = ctx.createBuffer(1, 1, 22050); s.connect(ctx.destination); s.start(0); } catch (e) { }
   }
+  // A touch pointerdown alone doesn't count as a user gesture for audio in mobile browsers,
+  // so retry on every kind of tap, click and key press until the audio is running.
+  ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown'].forEach(ev =>
+    window.addEventListener(ev, init, { capture: true, passive: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) init(); });
   const ok = () => ctx && !muted;
 
   function env(g, t0, a, peak, dur) {
@@ -66,6 +80,7 @@ const SFX = (() => {
 
   return {
     init,
+    get state() { return ctx ? ctx.state : 'none'; },
     get muted() { return muted; },
     setMuted(m) {
       muted = m;
